@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ToDo</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #ffffff; --text: #1f2328; --muted: #656c76; --line: #e3e6ea;
+    --hover: #f3f5f7; --accent: #2563a8; --on-accent: #ffffff;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #17191c; --text: #e8eaed; --muted: #9aa1ab; --line: #30343a;
+      --hover: #22252a; --accent: #7db4ec; --on-accent: #10202f;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 16px/1.6 "Hiragino Sans", "Yu Gothic UI", "Meiryo", system-ui, sans-serif;
+  }
+  main { max-width: 600px; margin: 0 auto; padding: 32px 20px 96px; }
+  button, input { font: inherit; color: inherit; }
+  button { background: none; border: 0; cursor: pointer; border-radius: 6px; }
+  button:hover { background: var(--hover); }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+  .bar { display: flex; align-items: center; justify-content: space-between; margin-bottom: 24px; }
+  .tabs { display: flex; gap: 4px; }
+  .tabs button { padding: 6px 18px; color: var(--muted); }
+  .tabs button[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); }
+  #today { padding: 6px 12px; color: var(--accent); }
+
+  .nav { display: flex; align-items: center; gap: 4px; margin-bottom: 16px; }
+  .nav h1 { flex: 1; margin: 0; font-size: 22px; font-weight: 600; text-align: center; }
+  .nav button { width: 44px; height: 44px; font-size: 22px; line-height: 1; color: var(--muted); }
+
+  section { margin-bottom: 28px; }
+  .head { display: flex; align-items: baseline; gap: 10px; }
+  .head h2 { margin: 0; font-size: 16px; font-weight: 600; }
+  .head h2 button { padding: 2px 6px; margin-left: -6px; font-weight: inherit; }
+  .head .now { color: var(--accent); }
+  .count { margin-left: auto; font-size: 14px; color: var(--muted); font-variant-numeric: tabular-nums; }
+
+  ul { list-style: none; margin: 0; padding: 0; }
+  li { display: flex; align-items: flex-start; border-bottom: 1px solid var(--line); }
+  li label { padding: 12px 10px 12px 2px; line-height: 0; cursor: pointer; }
+  li input[type="checkbox"] { width: 20px; height: 20px; margin: 2px 0; accent-color: var(--accent); cursor: pointer; }
+  .text { flex: 1; min-width: 0; padding: 10px 6px; text-align: left; overflow-wrap: anywhere; }
+  .text:hover { background: none; }
+  .done .text { color: var(--muted); text-decoration: line-through; }
+  .edit { flex: 1; min-width: 0; padding: 10px 6px; border: 0; background: var(--hover); border-radius: 6px; }
+  .del { width: 40px; height: 44px; font-size: 18px; color: var(--muted); }
+
+  form { display: flex; gap: 8px; padding-top: 8px; }
+  form input {
+    flex: 1; min-width: 0; padding: 8px 10px; background: transparent;
+    border: 1px solid var(--line); border-radius: 6px;
+  }
+  form input::placeholder { color: var(--muted); opacity: 1; }
+  form button { padding: 8px 14px; color: var(--accent); }
+
+  #toast {
+    position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%);
+    display: flex; align-items: center; gap: 12px; padding: 8px 10px 8px 18px;
+    background: var(--text); color: var(--bg); border-radius: 8px; white-space: nowrap;
+  }
+  #toast[hidden] { display: none; }
+  #toast button { padding: 4px 10px; text-decoration: underline; }
+  #toast button:hover { background: none; }
+</style>
+</head>
+<body>
+<main>
+  <div class="bar">
+    <div class="tabs">
+      <button type="button" data-view="day">日</button>
+      <button type="button" data-view="week">週</button>
+    </div>
+    <button type="button" id="today"></button>
+  </div>
+  <div class="nav">
+    <button type="button" id="prev">‹</button>
+    <h1 id="title"></h1>
+    <button type="button" id="next">›</button>
+  </div>
+  <div id="lists"></div>
+</main>
+<div id="toast" role="status" hidden><span id="toastText"></span><button type="button" id="undo">元に戻す</button></div>
+
+<script>
+const STORE = 'simple-todo';
+const DAYS = '日月火水木金土';
+const $ = id => document.getElementById(id);
+
+// データ: { "d:2026-01-05": [{text, done}], "w:2026-01-05"(月曜): [...] }
+let data = load();
+let view = 'day';
+let current = new Date();
+let undoAction = null, toastTimer;
+
+function load() {
+  try { return JSON.parse(localStorage.getItem(STORE)) || {}; }
+  catch { return {}; }
+}
+function save() {
+  try { localStorage.setItem(STORE, JSON.stringify(data)); }
+  catch { toast('保存できませんでした。ブラウザの設定を確認してください'); }
+}
+const pad = n => String(n).padStart(2, '0');
+const iso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const add = (d, n) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
+const monday = d => add(d, -((d.getDay() + 6) % 7));
+const label = d => `${d.getMonth() + 1}月${d.getDate()}日(${DAYS[d.getDay()]})`;
+
+function el(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
+}
+
+function toast(text, undo) {
+  $('toastText').textContent = text;
+  undoAction = undo || null;
+  $('undo').hidden = !undo;
+  $('toast').hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { $('toast').hidden = true; }, 6000);
+}
+
+function change(key, items) {
+  if (items.length) data[key] = items; else delete data[key];
+  save();
+  render();
+}
+
+function item(key, task) {
+  const items = () => data[key] || [];
+  const check = el('input', { type: 'checkbox', checked: task.done });
+  check.setAttribute('aria-label', task.text);
+  check.onchange = () => {
+    task.done = check.checked;
+    save();
+    li.classList.toggle('done', task.done);
+    updateCount(key);
+  };
+  const text = el('button', { type: 'button', className: 'text', textContent: task.text, title: 'クリックで編集' });
+  text.onclick = () => {
+    const input = el('input', { className: 'edit', value: task.text });
+    input.setAttribute('aria-label', 'タスクを編集');
+    let finished = false;
+    const finish = keep => {
+      if (finished) return;
+      finished = true;
+      const value = input.value.trim();
+      if (keep && value) { task.text = value; save(); }
+      text.textContent = task.text;
+      check.setAttribute('aria-label', task.text);
+      input.replaceWith(text);
+    };
+    input.onblur = () => finish(true);
+    input.onkeydown = e => {
+      if (e.isComposing) return; // 日本語変換の確定では閉じない
+      if (e.key === 'Enter' || e.key === 'Escape') { finish(e.key === 'Enter'); text.focus(); }
+    };
+    text.replaceWith(input);
+    input.focus();
+  };
+  const del = el('button', { type: 'button', className: 'del', textContent: '×' });
+  del.setAttribute('aria-label', '削除');
+  del.onclick = () => {
+    const index = items().indexOf(task);
+    change(key, items().filter(t => t !== task));
+    toast('削除しました', () => {
+      const restored = [...items()];
+      restored.splice(index, 0, task);
+      change(key, restored);
+    });
+  };
+  const li = el('li', { className: task.done ? 'done' : '' }, el('label', {}, check), text, del);
+  return li;
+}
+
+function updateCount(key) {
+  const items = data[key] || [];
+  document.querySelector(`[data-count="${key}"]`).textContent =
+    items.length ? `${items.filter(t => t.done).length} / ${items.length}` : '';
+}
+
+function list(key, heading, placeholder) {
+  const count = el('span', { className: 'count' });
+  count.dataset.count = key;
+  const input = el('input', { placeholder, autocomplete: 'off' });
+  input.dataset.key = key;
+  input.setAttribute('aria-label', placeholder);
+  const form = el('form', {}, input, el('button', { textContent: '追加' }));
+  form.onsubmit = e => {
+    e.preventDefault();
+    const text = input.value.trim();
+    if (!text) return;
+    input.value = '';
+    change(key, [...(data[key] || []), { text, done: false }]);
+    document.querySelector(`[data-key="${key}"]`).focus();
+  };
+  return el('section', {},
+    el('div', { className: 'head' }, el('h2', {}, heading), count),
+    el('ul', {}, ...(data[key] || []).map(t => item(key, t))),
+    form);
+}
+
+function render() {
+  // 再描画しても入力途中の文字を残す
+  const drafts = {};
+  document.querySelectorAll('[data-key]').forEach(i => { if (i.value) drafts[i.dataset.key] = i.value; });
+
+  const today = iso(new Date());
+  const start = monday(current);
+  const week = view === 'week';
+  document.querySelectorAll('[data-view]').forEach(b => b.setAttribute('aria-pressed', b.dataset.view === view));
+  $('today').textContent = week ? '今週' : '今日';
+  $('prev').setAttribute('aria-label', week ? '前の週' : '前の日');
+  $('next').setAttribute('aria-label', week ? '次の週' : '次の日');
+  $('title').textContent = week
+    ? `${start.getMonth() + 1}月${start.getDate()}日 – ${add(start, 6).getMonth() + 1}月${add(start, 6).getDate()}日`
+    : label(current);
+
+  const sections = [];
+  if (week) {
+    sections.push(list('w:' + iso(start), 'この週のタスク', '週のタスクを追加'));
+    for (let i = 0; i < 7; i++) {
+      const d = add(start, i);
+      const open = el('button', { type: 'button', textContent: label(d), title: 'この日を開く' });
+      if (iso(d) === today) { open.className = 'now'; open.textContent += ' 今日'; }
+      open.onclick = () => { current = d; view = 'day'; render(); scrollTo(0, 0); };
+      sections.push(list('d:' + iso(d), open, `${d.getMonth() + 1}/${d.getDate()} のタスクを追加`));
+    }
+  } else {
+    sections.push(list('d:' + iso(current), iso(current) === today ? '今日のタスク' : 'この日のタスク', 'タスクを追加'));
+  }
+  $('lists').replaceChildren(...sections);
+  document.querySelectorAll('[data-key]').forEach(i => {
+    i.value = drafts[i.dataset.key] || '';
+    updateCount(i.dataset.key);
+  });
+}
+
+document.querySelectorAll('[data-view]').forEach(b => b.onclick = () => { view = b.dataset.view; render(); });
+const move = n => { current = add(current, view === 'week' ? n * 7 : n); render(); };
+$('prev').onclick = () => move(-1);
+$('next').onclick = () => move(1);
+$('today').onclick = () => { current = new Date(); render(); };
+$('undo').onclick = () => { $('toast').hidden = true; if (undoAction) undoAction(); };
+// 別のタブで変更されたら反映する
+addEventListener('storage', e => { if (e.key === STORE || e.key === null) { data = load(); render(); } });
+
+render();
+</script>
+</body>
+</html>
